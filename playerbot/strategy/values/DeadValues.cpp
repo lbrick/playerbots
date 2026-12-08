@@ -72,7 +72,9 @@ WorldSafeLocsEntry const* GraveyardValue::GetAnotherAppropriateClosestGraveyard(
         return nullptr;
 
     uint32 botMapId = corpse->GetMapId();
-    uint32 botZoneId = corpse->GetZoneId();
+    // A corpse outlives its instance map and keeps a dangling map pointer, so corpse->GetZoneId() can
+    // crash (lbrick/cmangos-dev#115). Look the zone up from the corpse's own map id and position.
+    uint32 botZoneId = sTerrainMgr.GetZoneId(botMapId, corpse->GetPositionX(), corpse->GetPositionY(), corpse->GetPositionZ());
 
     for (auto mapValues : sWorld.GetGraveyardManager().GetGraveyardMap())
     {
