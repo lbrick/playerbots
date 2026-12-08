@@ -343,14 +343,34 @@ bool LootObjectStack::Add(ObjectGuid guid)
     if (!availableLoot.insert(guid).second)
         return false;
 
-    if (availableLoot.size() < MAX_LOOT_OBJECT_COUNT)
+    if (availableLoot.size() <= MAX_LOOT_OBJECT_COUNT)
         return true;
 
+    // Every Add past the cap rescans the stack, so the cap must hold for the whole stack and not only
+    // for the objects OrderByDistance returns (lbrick/cmangos-dev#116).
     std::vector<LootObject> ordered = OrderByDistance();
-    for (size_t i = MAX_LOOT_OBJECT_COUNT; i < ordered.size(); i++)
-        Remove(ordered[i].guid);
 
-    return true;
+    // Drop objects that cannot be looted first, but not the new one: an attack target is added alive.
+    for (LootTargetList::iterator i = availableLoot.begin(); i != availableLoot.end() && availableLoot.size() > MAX_LOOT_OBJECT_COUNT; )
+    {
+        ObjectGuid other = i->guid;
+        bool lootable = std::any_of(ordered.begin(), ordered.end(), [other](LootObject const& loot) { return loot.guid == other; });
+        if (lootable || other == guid)
+            ++i;
+        else
+            i = availableLoot.erase(i);
+    }
+
+    // Then drop the farthest.
+    while (availableLoot.size() > MAX_LOOT_OBJECT_COUNT && !ordered.empty())
+    {
+        Remove(ordered.back().guid);
+        ordered.pop_back();
+    }
+
+    // False if the new object was dropped: "add all loot" offers it again on every run and would
+    // otherwise report success each time.
+    return availableLoot.find(guid) != availableLoot.end();
 }
 
 void LootObjectStack::Remove(ObjectGuid guid)
@@ -381,7 +401,8 @@ std::vector<LootObject> LootObjectStack::OrderByDistance(float maxDistance)
 {
     availableLoot.shrink(time(0) - 30);
 
-    std::map<float, LootObject> sortedMap;
+    // A multimap, because several objects can be at the same distance.
+    std::multimap<float, LootObject> sortedMap;
     LootTargetList safeCopy(availableLoot);
     for (LootTargetList::iterator i = safeCopy.begin(); i != safeCopy.end(); i++)
     {
@@ -392,11 +413,11 @@ std::vector<LootObject> LootObjectStack::OrderByDistance(float maxDistance)
 
         float distance = bot->GetDistance(lootObject.GetWorldObject(bot));
         if (!maxDistance || distance <= maxDistance)
-            sortedMap[distance] = lootObject;
+            sortedMap.emplace(distance, lootObject);
     }
 
     std::vector<LootObject> result;
-    for (std::map<float, LootObject>::iterator i = sortedMap.begin(); i != sortedMap.end(); i++)
+    for (std::multimap<float, LootObject>::iterator i = sortedMap.begin(); i != sortedMap.end(); i++)
         result.push_back(i->second);
     return result;
 }
