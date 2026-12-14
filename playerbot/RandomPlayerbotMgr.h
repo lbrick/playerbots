@@ -8,6 +8,7 @@
 #include "playerbot/WorldPosition.h"
 #include <map>
 #include <list>
+#include <mutex>
 
 class WorldPacket;
 class Player;
@@ -70,6 +71,7 @@ class RandomPlayerbotMgr : public PlayerbotHolder
 private:
         void ScaleBotActivity();
         void LogPlayerLocation();
+        void LogLiveMapPositions();
         void DelayedFacingFix();
         void LoginFreeBots();
 public:
@@ -186,6 +188,14 @@ public:
         time_t PlayersCheckTimer;
         time_t EventTimeSyncTimer;
         time_t OfflineGroupBotsTimer;
+#ifdef GenerateBotTests
+        time_t AutoTestTimer = 0;
+        size_t AutoTestSmokeCursor = 0;
+        size_t AutoTestResultsSeen = 0;
+        std::vector<std::string> AutoTestRetry;
+        std::vector<std::string> AutoTestRetried;
+        void AutoTestTick();
+#endif
         uint32 AddRandomBots();
         bool ProcessBot(uint32 bot);
         void ScheduleRandomize(uint32 bot, uint32 time);
@@ -240,11 +250,17 @@ public:
         std::list<std::string> HandleConsoleUpdate(std::string param);
         std::list<std::string> HandleConsolePid(std::string param);
         std::list<std::string> HandleConsoleDiff(std::string param);
+        std::list<std::string> HandleConsoleGrid(std::string param);
+        std::list<std::string> HandleConsoleMem(std::string param);
         std::list<std::string> HandleConsoleCleanMap(std::string param);
         std::list<std::string> HandleConsoleLoginDebug(std::string param);
         std::list<std::string> HandleConsolePathCheck(std::string param);
         std::list<std::string> HandleConsoleTaxTest(std::string param);
         std::list<std::string> HandleConsoleZoneUpd(std::string param);
+#ifdef GenerateBotTests
+        std::list<std::string> HandleConsoleTravelSample(std::string param);
+        std::list<std::string> HandleConsoleTravelTrace(std::string param);
+#endif
         // Override virtual methods from PlayerbotHolder
         virtual uint32 GetOrCreateAccount(Player* master, std::string& error) override;
         virtual void OnBotDeleted(uint32 botGuid, uint32 accountId) override;
@@ -273,6 +289,7 @@ public:
         std::map<uint32, std::map<uint32, std::vector<std::pair<ObjectGuid, WorldLocation>> > > innCacheLevel;
         std::map<Team, std::map<BattleGroundTypeId, std::list<uint32> > > BattleMastersCache;
         std::map<uint32, std::map<std::string, CachedEvent> > eventCache;
+        std::mutex eventCacheLock;
         BarGoLink* loginProgressBar;
         std::list<uint32> currentBots;
         std::list<uint32> arenaTeamMembers;

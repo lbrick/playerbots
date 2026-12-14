@@ -55,6 +55,14 @@ namespace ai
         std::string GetName() const override { return "set destination"; }
     };
 
+    class CommandSetupTravelCopy : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "copy travel target"; }
+    };
+
     // BL-47(a) follow-up (five_signets): verify that the creature behind a named location is actually
     // ALIVE in the world near the bot. A dead/despawned giver turned into a 900 s accept-timeout FAIL;
     // this turns the same condition into an honest ABORT at setup. Usage:
@@ -93,11 +101,67 @@ namespace ai
         std::string GetName() const override { return "pull"; }
     };
 
+    class CommandSpawnMob : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "spawn mob"; }
+    };
+
+    class CommandSetupStealth : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "stealth"; }
+    };
+
+    class CommandFollowFocus : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "follow focus"; }
+    };
+
+    class CommandKillFocus : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "kill focus"; }
+    };
+
+    class CommandAwaitFocusCorpse : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "await focus corpse"; }
+    };
+
     class CommandSetValue : public TestCommand
     {
     public:
         TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
     protected:
         std::string GetName() const override { return "set value"; }
+    };
+
+    class CommandSetupTransportMode : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "set transport mode"; }
+    };
+
+    class CommandSetupBoardTransport : public TestCommand
+    {
+    public:
+        TestResult Execute(const std::string& params, Player* bot, PlayerbotAI* ai, TestContext& ctx, std::string& message) override;
+    protected:
+        std::string GetName() const override { return "board transport"; }
     };
 }

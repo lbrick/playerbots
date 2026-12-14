@@ -27,9 +27,6 @@ namespace ai
 
     private:
         bool CheckMailbox();
-
-    private:
-        static std::map<std::string, MailProcessor*> processors;
     };
 
 }

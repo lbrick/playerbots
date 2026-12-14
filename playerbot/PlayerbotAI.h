@@ -19,6 +19,7 @@
 class Player;
 class PlayerbotMgr;
 class ChatHandler;
+class Group;
 
 using namespace ai;
 
@@ -65,7 +66,30 @@ public:
     explicit PlayerbotChatHandler(Player* pMasterPlayer) : ChatHandler(pMasterPlayer->GetSession()) {}
     void sysmessage(std::string str) { SendSysMessage(str.c_str()); }
     uint32 extractQuestId(std::string str);
-    uint32 extractSpellId(std::string str);
+    uint32 extractSpellId(std::string str)
+    {
+        // Thread-safe implementation: avoids strtok-based ChatHandler::Extract*
+        // functions which are not safe for concurrent use from map worker threads.
+
+        // Check for spell link: |cXXXXXXXX|Hspell:ID|h[...]|h|r
+        size_t pos = str.find("|Hspell:");
+        if (pos != std::string::npos)
+            return static_cast<uint32>(strtoul(str.c_str() + pos + 8, nullptr, 10));
+
+        // Check for enchant link: |cXXXXXXXX|Henchant:ID|h[...]|h|r
+        pos = str.find("|Henchant:");
+        if (pos != std::string::npos)
+            return static_cast<uint32>(strtoul(str.c_str() + pos + 10, nullptr, 10));
+
+        // Note: talent links (|Htalent:ID,RANK|) require DBC lookup not
+        // available here; they are not expected from bot spell qualifiers.
+
+        // Try parsing as plain number
+        if (!str.empty() && str[0] >= '0' && str[0] <= '9')
+            return static_cast<uint32>(strtoul(str.c_str(), nullptr, 10));
+
+        return 0;
+    }
     uint32 extractCreatureId(std::string str)
     {
         char* source = (char*)str.c_str();
@@ -423,7 +447,26 @@ public:
     // player has logged out by then (a player between maps still runs it). Group handlers are PROCESS_THREADUNSAFE in the core: they
     // change members who can be on other maps, so a bot never calls them inline from its map thread
     // (lbrick/cmangos-dev#98). The world thread messager runs while all map updater threads are idle.
+    // It always runs on a later world tick, even when called from the world thread: AcceptInvitationAction
+    // posts itself again this way to wait for a bot between maps.
     static void RunOnWorldThread(ObjectGuid guid, std::function<void(Player*)> action);
+
+    // Groups, guilds, arena teams and instances are shared with players of other
+    // maps: the code that writes them runs in the world thread, while no map is
+    // updating. On the world thread the function runs at once; from a map thread
+    // it runs at the start of the next world update, on the bot found again by
+    // guid, so it captures values only.
+    void RunInWorldThread(std::function<void(Player*)> function);
+
+    // Runs the named action in the world thread, with a copy of the event whose
+    // owner is found again by guid. Returns false on the world thread, where the
+    // caller goes on with the action.
+    bool RunActionInWorldThread(const std::string& name, Event& event);
+
+    // The world thread is the one that updates the bot sessions
+    static void SetWorldThread();
+    static bool IsWorldThread();
+
 
     // Uses the normal summon path: sets the summon point and sends SMSG_SUMMON_REQUEST so the
     // target accepts and teleports itself on its own map thread. Works for bots and real players.
@@ -449,6 +492,12 @@ public:
     // Item cooldown of a cheat cast-time item spell, applied once the cast ends (lbrick/cmangos-dev#50)
     void AddPendingItemCooldown(uint32 spellId, uint32 itemId) { pendingItemCooldowns.emplace_back(spellId, itemId); }
     void ApplyPendingItemCooldowns();
+    static bool IsDrivingVehicle(Player* player);
+    static bool NeedsVehicleDetach(Player* player);
+    static bool DetachFromVehicle(Player* player);
+    static bool TeleportSafe(Player* who, uint32 mapId, float x, float y, float z, float o, uint32 options = 0);
+    static bool TeleportSafe(Player* who, WorldPosition const& pos, uint32 options = 0);
+    static bool IsTeleportSpell(uint32 spellId);
     void ChangeEngine(BotState type);
     void DoNextAction(bool minimal = false);
     void LogChangeZoneSample();
@@ -464,6 +513,8 @@ public:
     bool CanDoSpecificAction(const std::string& name, bool isUseful = true, bool isPossible = true);
     virtual bool DoSpecificAction(const std::string& name, Event event = Event(), bool silent = false);
     void ChangeStrategy(const std::string& name, BotState type);
+    void SaveCombatOrders(bool preserveExisting = false);
+    bool RestoreCombatOrders();
     void PrintStrategies(Player* requester, BotState type);
     void ClearStrategies(BotState type);
     std::list<std::string_view> GetStrategies(BotState type);
@@ -712,6 +763,9 @@ public:
     void SetJumpDestination(const WorldPosition& pos) { jumpDestination = pos; }
     void ResetJumpDestination() { jumpDestination = WorldPosition(); }
 
+    void SetStuckDroppedTarget(ObjectGuid guid);
+    bool IsStuckDroppedTarget(ObjectGuid guid) const;
+
     bool IsJumping() { return jumpTime; }
     void SetFallAfterJump() { fallAfterJump = true; }
     void SetJumpTime(uint32 time) { jumpTime = time; }
@@ -730,6 +784,10 @@ public:
     void OnDeath();
     void OnResurrected();
     void LogKillEvents();
+    uint32 GetProgressKills() const { return progressKills; }
+    uint32 GetKillCount(uint32 window) const;
+    bool IsStuckRearmed(const std::string& check) const;
+    void MarkStuckRearmed(const std::string& check);
     
     void SetActionDuration(const Action* action);
     void SetActionDuration(uint32 duration);
@@ -757,6 +815,10 @@ public:
     bool CanEnterArea(const AreaTrigger* area);
     void Unmount();
 
+    // Hands a packet to the bot's session as a client would send it. The world
+    // thread handles a PROCESS_THREADUNSAFE opcode at its next session update,
+    // when no map is updating; the bot AI itself runs in the thread of its map.
+    // A PROCESS_MAP_THREAD opcode is never handled: a bot session has no socket.
     void QueuePacket(WorldPacket& pkt);
 
     float GetLevelFloat() const;
@@ -799,12 +861,20 @@ public:
 private:
     bool UpdateAIReaction(uint32 elapsed, bool minimal, bool isStunned);
     void UpdateFaceTarget(uint32 elapsed, bool minimal);
+    bool TryMountWithGroupMaster(Group const& group);
+    bool CountProgressKill(ObjectGuid guid);
 
 protected:
 	Player* bot;
 	Player* master;
 	uint32 accountId;
     ObjectGuid m_killWatchTarget;
+    ObjectGuid stuckDroppedTarget;
+    uint32 stuckDroppedTime = 0;
+    uint32 progressKills = 0;
+    std::map<uint32, time_t> progressKillRegistry;
+    std::map<std::string, time_t> stuckRearm;
+    std::deque<time_t> killTimes;
     AiObjectContext* aiObjectContext;
     Engine* currentEngine;
     ReactionEngine* reactionEngine;
@@ -812,6 +882,11 @@ protected:
     BotState currentState;
 
     std::deque<ActionHistoryEntry> actionHistory;
+    std::vector<std::string> savedCombatOrders;
+    uint8 savedCombatOrderDelay = 0;
+    std::string savedCombatOrderTarget;
+    std::string savedResistOrder;
+    bool hasSavedCombatOrders = false;
     uint32 actionHistorySize = 0;
     uint32 aiTick = 0;
     ChatHelper chatHelper;
@@ -836,6 +911,8 @@ protected:
     uint32 jumpTime;
     bool fallAfterJump;
     uint32 faceTargetUpdateDelay;
+    time_t lastTickResetStrategies = 0;
+    bool tickResetStrategiesPending = false;
     bool isPlayerFriend = false;
     bool isMovingToTransport = false;
     // ChangeZoneSampleSeconds diagnostic (lbrick/cmangos-dev#74): state since the last sample.

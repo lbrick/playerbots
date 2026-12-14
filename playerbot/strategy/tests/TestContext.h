@@ -3,13 +3,16 @@
 #include <vector>
 #include <string>
 #include <set>
+#include <map>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include "Globals/ObjectMgr.h"
 #include "playerbot/GuidPosition.h"
 #include "playerbot/WorldPosition.h"
 
 class ObjectGuid;
+struct BotCreateResult;
 
 namespace ai
 {
@@ -36,10 +39,16 @@ namespace ai
         // a teleport the target grid/mmaps may not be loaded yet, so the monitor only fails after
         // a grace period instead of on the first tick (same pattern as undergroundCount).
         uint32 cannotReachCount;
+        bool combatSeen;
+        bool tankTargetLoose = false;
+        bool tankTargetLogged = false;
         uint32 focusMobEntry;                   
         ObjectGuid focusMobGuid;                
         bool focusMobKilled;                    
+        bool focusMobPassive;                   
         std::vector<ObjectGuid> spawnedBots;    
+        std::shared_ptr<BotCreateResult> spawnRequest;
+        std::string travelCopyTitle;
         std::vector<std::string> monitors;      
         std::vector<std::string> deferredCleanups;
         size_t cleanupPc;
@@ -89,6 +98,20 @@ namespace ai
         void RecordDeliveredGroupMember(ObjectGuid guid);
         std::set<ObjectGuid> GetDeliveredGroupMembers();
 
+        bool lootStackSeen = false;
+        bool actionSpamArmed = false;
+        bool targetHeldSeen = false;
+
+        std::map<uint32, uint32> transportRideMs;
+        uint32 transportRideCredited = 0;
+        bool transportRideOnLastTick = false;
+        WorldPosition transportRideLastPos;
+        bool transportRideLastAtStop = false;
+        uint32 transportLeaveTick = 0;
+        bool transportLeaveAtStop = false;
+
+        bool transportLeftAway = false;
+
         // BL-44: snapshot of the expected group-member count, taken at the monitor's first tick. The
         // live group can shrink mid-window (a member leaves), which would silently lower the bar; the
         // snapshot keeps the original assertion strength for the whole observe window.
@@ -101,7 +124,7 @@ namespace ai
 
         bool debug = false; // enable extra logging for debugging
 
-        TestContext() : pc(0), observing(false), testStartTime(0), monitorTime(0), waitTime(0), undergroundCount(0), cannotReachCount(0), focusMobEntry(0), focusMobKilled(false), cleanupPc(0), cleanupPrepared(false), whoResponded(false), result(TestResult::PENDING) {}
+        TestContext() : pc(0), observing(false), testStartTime(0), monitorTime(0), waitTime(0), undergroundCount(0), cannotReachCount(0), combatSeen(false), focusMobEntry(0), focusMobKilled(false), focusMobPassive(false), cleanupPc(0), cleanupPrepared(false), whoResponded(false), result(TestResult::PENDING) {}
 
         void Reset();
     };

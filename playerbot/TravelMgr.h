@@ -2,6 +2,7 @@
 
 #include "playerbot/strategy/AiObject.h"
 #include <boost/functional/hash.hpp>
+#include <memory>
 #include "playerbot/GuidPosition.h"
 #include "playerbot/strategy/values/TravelValues.h"
 #include "playerbot/WorldSquare.h"
@@ -60,6 +61,17 @@ namespace ai
 		uint8 GetUint8Value(const std::string& valueName) const { return uint8Values.at(valueName);};
 		uint8 GetUint32Value(const std::string& valueName) const { return uint32Values.at(valueName); };
 
+#ifdef GenerateBotTests
+		void SetProbeLevel(uint32 newLevel) { level = newLevel; }
+		void SetProbeTeam(Team newTeam) { team = newTeam; }
+		void SetProbePosition(const WorldPosition& newPosition) { position = newPosition; }
+		void SetProbeGroupSize(uint8 newSize) { groupSize = newSize; }
+		void SetProbeMoney(uint32 newMoney) { money = newMoney; }
+		void SetProbeBoolValue(const std::string& valueName, bool value) { if (boolValues.find(valueName) != boolValues.end()) boolValues[valueName] = value; }
+		void SetProbeUint8Value(const std::string& valueName, uint8 value) { if (uint8Values.find(valueName) != uint8Values.end()) uint8Values[valueName] = value; }
+		void SetProbeUint32Value(const std::string& valueName, uint32 value) { if (uint32Values.find(valueName) != uint32Values.end()) uint32Values[valueName] = value; }
+#endif
+
 	private:
 		WorldPosition position;
 		Team team = TEAM_NONE;
@@ -104,6 +116,7 @@ namespace ai
 	{
 	public:
 		TravelDestination() {}
+		virtual ~TravelDestination() = default;
 
 		//void AddPoint(WorldPosition* pos) { points.push_back(pos); }
 
@@ -155,10 +168,13 @@ namespace ai
 		virtual std::string GetShortName() const override { return "idle"; };
 	};
 
-	class TemporaryTravelDestination : public TravelDestination
+	class TemporaryTravelDestination : public TravelDestination, public std::enable_shared_from_this<TemporaryTravelDestination>
     {
     public:
-        TemporaryTravelDestination(WorldPosition destination, int32 destEntry = 0) : TravelDestination(), destination(destination), entry(destEntry) {};
+        static std::shared_ptr<TemporaryTravelDestination> Create(WorldPosition destination, int32 destEntry = 0)
+        {
+            return std::shared_ptr<TemporaryTravelDestination>(new TemporaryTravelDestination(destination, destEntry));
+        }
 
         virtual std::string GetTitle() const override { return destination.print(); }
 
@@ -179,6 +195,8 @@ namespace ai
 		WorldPosition* GetPosition() { return &destination; }
         void SetPosition(WorldPosition newDestination) { destination = newDestination; }
     private:
+        TemporaryTravelDestination(WorldPosition destination, int32 destEntry = 0) : TravelDestination(), destination(destination), entry(destEntry) {};
+
         int32 entry = 0;
         WorldPosition destination;
     };
@@ -390,6 +408,7 @@ namespace ai
 		bool IsMaxRetry(bool isMove) { return isMove ? (moveRetryCount > 10) : (extendRetryCount >= 5); }
 
 		void SetTarget(TravelDestination* tDestination1, WorldPosition* wPosition1);
+		void SetTarget(std::shared_ptr<TemporaryTravelDestination> temporary);
 		
 		void AddCondition(std::string condition) { travelConditions.push_back(condition); }
 		void SetConditions(std::vector<std::string> conditions) { travelConditions = conditions; }
@@ -405,6 +424,8 @@ namespace ai
 
 		void CopyTarget(TravelTarget* const target);
 	private:
+		void SetTargetOwned(TravelDestination* tDestination1, WorldPosition* wPosition1, std::shared_ptr<TemporaryTravelDestination> ownership);
+
 		uint32 GetMaxTravelTime() const { return (1000.0 * Distance(bot)) / bot->GetSpeed(MOVE_RUN); }
 
 		TravelStatus m_status = TravelStatus::TRAVEL_STATUS_NONE;
@@ -421,6 +442,7 @@ namespace ai
 		TravelDestination* tDestination = nullptr;
 		std::vector<std::string> travelConditions = {};
 		WorldPosition* wPosition = nullptr;
+		std::shared_ptr<TemporaryTravelDestination> ownedDestination; //Shared with every target that copied it.
 		GuidPosition groupMember;
 		uint32 relevance = 0;
 	};
@@ -465,6 +487,7 @@ namespace ai
 
 		int32 GetAreaLevel(uint32 area_id);
 		void LoadAreaLevels();
+		std::string GetCacheCensus() const;
 	private:
 		void Clear();
 		void SetMobAvoidAreaMap(uint32 mapId);

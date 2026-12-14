@@ -22,9 +22,65 @@
 #include <shared_mutex>
 #include <unordered_map>
 #include <iomanip>
+#include <set>
+#include <cmath>
 
 using namespace ai;
 using namespace MaNGOS;
+
+namespace
+{
+    uint32 TransportPhaseMask(GenericTransport* transport)
+    {
+#if defined(MANGOSBOT_TWO) || MAX_EXPANSION == 2
+        return transport ? transport->GetPhaseMask() : 0;
+#else
+        (void)transport;
+        return 0;
+#endif
+    }
+
+    bool MapHitPosition(Map* map, const WorldPosition& start, const WorldPosition& end, uint32 phaseMask, WorldPosition& hit)
+    {
+        if (!map)
+            return false;
+
+        float x = end.getX();
+        float y = end.getY();
+        float z = end.getZ();
+
+#if defined(MANGOSBOT_TWO) || MAX_EXPANSION == 2
+        const bool result = map->GetHitPosition(start.getX(), start.getY(), start.getZ(), x, y, z, phaseMask, 0.0f);
+#else
+        (void)phaseMask;
+        const bool result = map->GetHitPosition(start.getX(), start.getY(), start.getZ(), x, y, z, 0.0f);
+#endif
+
+        if (!result)
+            return false;
+
+        hit.setX(x);
+        hit.setY(y);
+        hit.setZ(z);
+        return true;
+    }
+}
+
+void WorldPosition::logNonFinite(char const* site, WorldPosition const& a, WorldPosition const* b)
+{
+    static uint32 logCount = 0;
+    ++logCount;
+
+    if (logCount > 100 && (logCount % 1000) != 0)
+        return;
+
+    if (b)
+        sLog.outError("[BOT NANPOS] %s: non-finite position, call %u. A(map %u): %.2f,%.2f,%.2f B(map %u): %.2f,%.2f,%.2f",
+            site, logCount, a.getMapId(), a.coord_x, a.coord_y, a.coord_z, b->getMapId(), b->coord_x, b->coord_y, b->coord_z);
+    else
+        sLog.outError("[BOT NANPOS] %s: non-finite position, call %u. A(map %u): %.2f,%.2f,%.2f",
+            site, logCount, a.getMapId(), a.coord_x, a.coord_y, a.coord_z);
+}
 
 WorldPosition::WorldPosition(const uint32 mapId, const GuidPosition& guidP, uint32 instanceId)
 {
@@ -342,6 +398,12 @@ bool WorldPosition::IsInStaticLineOfSight(WorldPosition pos, float heightMod) co
     float dstY = pos.coord_y;
     float dstZ = pos.coord_z + heightMod;
 
+    if (!isFinite() || !pos.isFinite())
+    {
+        logNonFinite("IsInStaticLineOfSight", *this, &pos);
+        return false;
+    }
+
     return VMAP::VMapFactory::createOrGetVMapManager()->isInLineOfSight(mapid, srcX, srcY, srcZ, dstX, dstY, dstZ, true);
 }
 
@@ -364,7 +426,8 @@ bool WorldPosition::canFly() const
 #endif
 #ifdef MANGOSBOT_TWO
     // Disallow mounting in wintergrasp when battle is in progress
-    if (OutdoorPvP* outdoorPvP = sOutdoorPvPMgr.GetScript(zoneid))
+    Map* opvpMap = getMap(0);
+    if (OutdoorPvP* outdoorPvP = opvpMap ? opvpMap->GetOutdoorPvPMgr().GetScript(zoneid) : nullptr)
     {
         if (outdoorPvP->IsBattlefield())
             return ((Battlefield*)outdoorPvP)->GetBattlefieldStatus() != BF_STATUS_IN_PROGRESS;
@@ -596,16 +659,43 @@ bool WorldPosition::isOnTransport(GenericTransport* transport)
     if (distance(trans) > 40.0f)
         return false;
 
-    WorldPosition below(*this);
+    if (!isFinite())
+    {
+        logNonFinite("isOnTransport", *this);
+        return false;
+    }
 
-    below.setZ(below.getZ() - 5.0f);
+    Map* map = getMap(getFirstInstanceId());
 
-    bool result0 = VMAP::VMapFactory::createOrGetVMapManager()->getObjectHitPos(mapid, coord_x, coord_y, coord_z + 0.5f, below.getX(), below.getY(), below.getZ(), below.coord_x, below.coord_y, below.coord_z, 0.0f);
-
-    if (result0)
+    if (!map)
         return false;
 
-    return GetHitPosition(below);
+    WorldPosition start(*this), below(*this), staticHit(*this);
+
+    start.setZ(start.getZ() + 0.5f);
+    below.setZ(below.getZ() - 5.0f);
+
+    WorldPosition mapHit(below);
+
+    bool staticResult = VMAP::VMapFactory::createOrGetVMapManager()->getObjectHitPos(mapid, start.getX(), start.getY(), start.getZ(), below.getX(), below.getY(), below.getZ(), staticHit.coord_x, staticHit.coord_y, staticHit.coord_z, 0.0f);
+    bool mapResult = MapHitPosition(map, start, below, TransportPhaseMask(transport), mapHit);
+
+    if (!mapResult)
+        return false;
+
+    WorldPosition deck(transport);
+    deck.SetTranpotHeightToFloor(transport->GetEntry());
+
+    const float floorToDeck = mapHit.getZ() - deck.getZ();
+    const bool sameFloorAsDeck = std::abs(floorToDeck) < 2.0f && sqDistance2d(trans) < 625.0f;
+
+    if (!staticResult)
+        return true;
+
+    if (mapHit.getZ() > staticHit.getZ() + 0.05f)
+        return true;
+
+    return sameFloorAsDeck;
 }
 
 float WorldPosition::GetTransporFloorOffset(uint32 entry)
@@ -649,17 +739,19 @@ bool WorldPosition::SetOnTransport(GenericTransport* transport, int32 startHeigh
     start.setZ(transPos.getZ() + startHeight);
     below.setZ(transPos.getZ() + endHeight);
 
-    bool result = VMAP::VMapFactory::createOrGetVMapManager()->getObjectHitPos(mapid, coord_x, coord_y, coord_z, below.getX(), below.getY(), below.getZ(), below.coord_x, below.coord_y, below.coord_z, 0.0f);
+    if (!isFinite())
+    {
+        logNonFinite("SetOnTransport", *this);
+        return false;
+    }
 
-    if (result)
+    WorldPosition hit(below);
+
+    if (!MapHitPosition(getMap(getFirstInstanceId()), start, below, TransportPhaseMask(transport), hit))
         return false;
 
-    bool gotHit = start.GetHitPosition(below);
-
-    if (gotHit)
-        set(below);
-
-    return gotHit;
+    set(hit);
+    return true;
 }
 
 WorldPosition WorldPosition::RandomPointOnTrans(GenericTransport* transport, uint32 radius)
@@ -678,31 +770,14 @@ WorldPosition WorldPosition::RandomPointOnTrans(GenericTransport* transport, uin
     WorldPosition transPos(transport);
     transPos.SetTranpotHeightToFloor(transport->GetEntry());
 
-    GameObjectInfo const* transportInfo =
-        sGOStorage.LookupEntry<GameObjectInfo>(transport->GetEntry());
-
-    // Mesa elevators (Elevatorcar.m2, display 360) expose contradictory
-    // results between SetOnTransport() and isOnTransport(). For this
-    // model, a successful SetOnTransport() is the authoritative floor test.
-    bool mesaElevatorGeometryFix =
-        transportInfo && transportInfo->displayId == 360;
     WorldPosition bestPos;
     std::vector<WorldPosition> bestPath;
-
-    bool wantThisPoint = false;
-
-    uint32 tries = 0;
 
     for (uint32 i = 0; i < 100; i++)
     {
         WorldPosition pos = transPos + WorldPosition(0, irand(-radius, radius), irand(-radius, radius));
 
-        bool setResult = pos.SetOnTransport(transport, 1, -1);
-
-        tries++;
-
-        if (mesaElevatorGeometryFix && !setResult)
-            continue;
+        pos.SetOnTransport(transport, 1, -1);
 
         if (pos.getZ() < transPos.getZ() - 1.0f)
             continue;
@@ -712,7 +787,7 @@ WorldPosition WorldPosition::RandomPointOnTrans(GenericTransport* transport, uin
 
         pos += WorldPosition(0, 0, 0, 0.1f);
 
-        if (!mesaElevatorGeometryFix && !pos.isOnTransport(transport))
+        if (!pos.isOnTransport(transport))
             continue;
 
         bestPos = pos;
@@ -884,7 +959,7 @@ bool WorldPosition::loadMapAndVMap(uint32 mapId, uint32 instanceId, int x, int y
     std::string logName = "load_map_grid.csv";
 
     bool hasMmap = false;
-    if (mapId == 0 || mapId == 1 || mapId == 530 || mapId == 571)
+    if (isSharedNavmeshMap(mapId))
         hasMmap = isMmapLoaded(mapId, 0, x, y);
     else
         hasMmap = isMmapLoaded(mapId, instanceId, x, y);
@@ -900,7 +975,7 @@ bool WorldPosition::loadMapAndVMap(uint32 mapId, uint32 instanceId, int x, int y
     if (!hasMmap)
     {
 #ifndef MANGOSBOT_TWO
-        if (mapId == 0 || mapId == 1 || mapId == 530 || mapId == 571)
+        if (isSharedNavmeshMap(mapId))
             isLoaded = MMAP::MMapFactory::createOrGetMMapManager()->loadMap(sWorld.GetDataPath(), mapId, x, y);
         else
         {
@@ -908,7 +983,7 @@ bool WorldPosition::loadMapAndVMap(uint32 mapId, uint32 instanceId, int x, int y
             isLoaded = MMAP::MMapFactory::createOrGetMMapManager()->loadMap(sWorld.GetDataPath(), mapId, x, y);
         }
 #else
-        if (mapId == 0 || mapId == 1 || mapId == 530 || mapId == 571)
+        if (isSharedNavmeshMap(mapId))
         {
             isLoaded = MMAP::MMapFactory::createOrGetMMapManager()->loadMap(sWorld.GetDataPath(), mapId, 0, x, y, 0);
         }
@@ -940,7 +1015,7 @@ bool WorldPosition::loadMapAndVMap(uint32 mapId, uint32 instanceId, int x, int y
         out << sPlayerbotAIConfig.GetTimestampStr();
         out << "+00,\"mmap\", " << x << "," << y << "," << (sTravelMgr.IsBadMmap(mapId, x, y) ? "0" : "1") << ",";
         printWKT(frommGridPair(mGridPair(x, y), mapId), out, 1, true);
-        sPlayerbotAIConfig.log(logName, out.str().c_str());
+        sPlayerbotAIConfig.logRaw(logName, out.str());
     }
 
     return isLoaded;
@@ -996,7 +1071,7 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(const WorldPosition& s
     if (sTravelNodeMap.gethasToGen())
         instanceId = 0;
     else if (!bot || bot->GetMapId() != startPos.getMapId())
-        instanceId = hasher(std::this_thread::get_id());
+        instanceId = isSharedNavmeshMap(startPos.getMapId()) ? 0 : hasher(std::this_thread::get_id());
     else
         instanceId = bot->GetInstanceId();
     //Load mmaps and vmaps between the two points.
@@ -1028,13 +1103,13 @@ std::vector<WorldPosition> WorldPosition::getPathStepFrom(const WorldPosition& s
 
     std::vector<WorldPosition> retvec = fromPointsArray(points);
 
-    if (type == PATHFIND_INCOMPLETE)
+    if (type == PATHFIND_INCOMPLETE && !retvec.empty())
     {
         WorldPosition lastPoint = retvec.back();
 
         float dist = lastPoint.distance(end);
 
-        if (lastPoint.distance(end) < 50.0f && lastPoint.isUnderWater() && end.isUnderWater() && lastPoint.IsInLineOfSight(end))
+        if (lastPoint.distance(end) < 50.0f && lastPoint.isUnderWater() && end.isUnderWater() && lastPoint.IsInLineOfSight(end, 0.5f, UnitPhaseMask(bot)))
         {
             if (dist < 5.0f)
                 retvec.push_back(end);
@@ -1117,14 +1192,14 @@ std::vector<WorldPosition> WorldPosition::getPathFromPath(const std::vector<Worl
     if (sTravelNodeMap.gethasToGen())
         instanceId = 0;
     else if (!bot || bot->GetMapId() != currentPos.getMapId())
-        instanceId = hasher(std::this_thread::get_id());
+        instanceId = isSharedNavmeshMap(currentPos.getMapId()) ? 0 : hasher(std::this_thread::get_id());
     else
         instanceId = bot->GetInstanceId();
     //Load mmaps and vmaps between the two points.
 
     std::unique_ptr<PathFinder> pathfinder = nullptr;
 
-    if (bot && instanceId == bot->GetInstanceId())
+    if (bot && bot->GetMapId() == getMapId() && instanceId == bot->GetInstanceId())
         pathfinder = std::make_unique<PathFinder>(bot);
     else
         pathfinder = std::make_unique<PathFinder>(getMapId(), instanceId);
@@ -1215,6 +1290,10 @@ bool WorldPosition::isUnderground() const
             return false;
         else if (coord_z < groundZ)
             return true;
+    }
+    else if (groundZ <= INVALID_HEIGHT)
+    {
+        return false;
     }
 
     return true;

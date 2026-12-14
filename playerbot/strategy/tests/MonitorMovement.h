@@ -13,6 +13,8 @@ namespace ai
         bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
     private:
         std::string GetName() const override { return "distance to"; }
+    protected:
+        bool DistanceMet(const std::string& monitorStr, Player* bot) const;
     };
 
     // "distance to" that only holds while the bot has never been a transport passenger in this test:
@@ -22,6 +24,27 @@ namespace ai
     private:
         bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
         std::string GetName() const override { return "distance without riding to"; }
+    };
+
+    class MonitorMovementArrived : public MonitorMovementDistance
+    {
+    private:
+        bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
+        std::string GetName() const override { return "arrived"; }
+    };
+
+    class MonitorMovementRodeTransport : public TestMonitor
+    {
+    private:
+        bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
+        std::string GetName() const override { return "rode transport"; }
+    };
+
+    class MonitorMovementLeftTransport : public TestMonitor
+    {
+    private:
+        bool IsConditionMet(const std::string& monitorStr, Player* bot, TestContext& ctx) const override;
+        std::string GetName() const override { return "left transport"; }
     };
 
     class MonitorNotOnMap : public TestMonitor

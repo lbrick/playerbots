@@ -7,7 +7,7 @@
 
 namespace ai
 {
-    bool InviteToGroupAction::Invite(Player* inviter, Player* player, Event* acceptEvent)
+    bool InviteToGroupAction::Invite(Player* inviter, Player* player)
     {
         if (!player)
             return false;
@@ -18,23 +18,21 @@ namespace ai
         if (!player->GetPlayerbotAI() && !ai->GetSecurity()->CheckLevelFor(PlayerbotSecurityLevel::PLAYERBOT_SECURITY_INVITE, true, player))
             return false;
 
-        // CMSG_GROUP_INVITE is PROCESS_THREADUNSAFE and the raid conversion changes every member,
-        // who can be on other maps, so both run on the world thread (lbrick/cmangos-dev#98).
+        // The group is shared with players of other maps, and the inviter can be on
+        // another map: the world thread writes them
+        ObjectGuid inviterGuid = inviter->GetObjectGuid();
         ObjectGuid playerGuid = player->GetObjectGuid();
         std::string playerName = player->GetName();
-        bool accept = acceptEvent != nullptr;
-        std::string acceptSource = accept ? acceptEvent->getSource() : "";
-        std::string acceptParam = accept ? acceptEvent->getParam() : "";
-        ObjectGuid acceptOwner = accept && acceptEvent->getOwner() ? acceptEvent->getOwner()->GetObjectGuid() : ObjectGuid();
-        PlayerbotAI::RunOnWorldThread(inviter->GetObjectGuid(), [playerGuid, playerName, accept, acceptSource, acceptParam, acceptOwner](Player* inviter)
+        ai->RunInWorldThread([inviterGuid, playerGuid, playerName](Player* /*bot*/)
         {
+            Player* inviter = sObjectMgr.GetPlayer(inviterGuid);
             Player* player = sObjectMgr.GetPlayer(playerGuid);
-            if (!player)
+            if (!inviter || !player)
                 return;
 
             if (Group* group = inviter->GetGroup())
             {
-                if(player->GetPlayerbotAI() && !player->GetPlayerbotAI()->IsRealPlayer())
+                if (player->GetPlayerbotAI() && !player->GetPlayerbotAI()->IsRealPlayer())
                     if (!group->IsRaidGroup() && group->GetMembersCount() > 4)
                         group->ConvertToRaid();
             }
@@ -44,26 +42,17 @@ namespace ai
             p << playerName;
             p << roles_mask;
             inviter->GetSession()->HandleGroupInviteOpcode(p);
-
-            if (accept && player->GetPlayerbotAI())
-                player->GetPlayerbotAI()->DoSpecificAction("accept invitation", Event(acceptSource, acceptParam, acceptOwner ? sObjectMgr.GetPlayer(acceptOwner) : nullptr), true);
         });
 
         return true;
     }
 
-    void InviteToGroupAction::ConvertToRaid(Player* member, uint32 minMembers)
-    {
-        PlayerbotAI::RunOnWorldThread(member->GetObjectGuid(), [minMembers](Player* p)
-        {
-            Group* group = p->GetGroup();
-            if (group && !group->IsRaidGroup() && group->GetMembersCount() >= minMembers)
-                group->ConvertToRaid();
-        });
-    }
-
     bool JoinGroupAction::Execute(Event& event)
     {
+        // Leaves, invites and accepts in a row: the groups are written in the world thread
+        if (ai->RunActionInWorldThread(getName(), event))
+            return true;
+
         if (bot->InBattleGround())
             return false;
 
@@ -82,7 +71,7 @@ namespace ai
                     return false;
 
                 if(event.getSource() == "create group")
-                    ConvertToRaid(master, MAX_GROUP_SIZE);
+                    group->ConvertToRaid();
                 else 
                     return false;
             }
@@ -100,17 +89,18 @@ namespace ai
                 return false;
         }
 
-        // The invite belongs to a group whose members can be on other maps, so it is dropped on the
-        // world thread, before the new invite (lbrick/cmangos-dev#103).
         if (bot->GetGroupInvite())
-            PlayerbotAI::RunOnWorldThread(bot->GetObjectGuid(), [](Player* p)
-            {
-                if (Group* invite = p->GetGroupInvite())
-                    invite->RemoveInvite(p);
-            });
+            bot->GetGroupInvite()->RemoveInvite(bot);
 
-        // The bot accepts its own invite on the world thread, once the invite exists (lbrick/cmangos-dev#98).
-        return Invite(master, bot, event.getSource() == "create group" ? &event : nullptr);
+        bool invite = Invite(master, bot);
+
+        if (invite && (event.getSource() == "create group"))
+        {
+            if (!ai->DoSpecificAction("accept invitation", event, true))
+                return false;
+        }
+
+        return invite;
     }
 
     std::unordered_map<uint8, std::unordered_map<BotRoles, uint32>> LfgAction::AllowedClassRoleNr(uint8 groupSize)
@@ -221,6 +211,10 @@ namespace ai
 
     bool LfgAction::Execute(Event& event)
     {
+        // Leaves, invites and accepts in a row: the groups are written in the world thread
+        if (ai->RunActionInWorldThread(getName(), event))
+            return true;
+
         Player* requester = event.getOwner() ? event.getOwner() : GetMaster();
         if (bot->InBattleGround())
             return false;
@@ -271,7 +265,7 @@ namespace ai
                 if (param.empty() || param == "5" || group->IsRaidGroup())
                     return false; //Group or raid is full so stop trying.
                 else
-                    ConvertToRaid(requester, MAX_GROUP_SIZE); //We want a raid but are in a group so convert and continue.
+                    group->ConvertToRaid(); //We want a raid but are in a group so convert and continue.
             }
         }
 
@@ -295,11 +289,13 @@ namespace ai
                 return false;
         }
 
-        // The bot accepts its own invite on the world thread, once the invite exists (lbrick/cmangos-dev#98).
-        bool invite = Invite(requester, bot, &event);
+        bool invite = Invite(requester, bot);
 
         if (invite)
         {
+            if (!ai->DoSpecificAction("accept invitation", event, true))
+                return false;
+
             std::map<std::string, std::string> placeholders;
             placeholders["%role"] = (role == BOT_ROLE_TANK ? "tank" : (role == BOT_ROLE_HEALER ? "healer" : "dps"));
             placeholders["%spotsleft"] = std::to_string(allowedClassNr[0][role] - 1);
@@ -313,6 +309,17 @@ namespace ai
         }
 
         return false;
+    }
+
+    void InviteToGroupAction::ConvertToRaid()
+    {
+        // The group is shared with players of other maps: the world thread writes it
+        ai->RunInWorldThread([](Player* bot)
+        {
+            Group* group = bot->GetGroup();
+            if (group && !group->IsRaidGroup())
+                group->ConvertToRaid();
+        });
     }
 
     bool InviteNearbyToGroupAction::Execute(Event& event)
@@ -377,7 +384,7 @@ namespace ai
 
             //When inviting the 5th member of the group convert to raid for future invites.
             if (group && ai->GetGrouperType() > GrouperType::LEADER_5 && !group->IsRaidGroup() && bot->GetGroup()->GetMembersCount() > 3)
-                ConvertToRaid(bot, 4);
+                ConvertToRaid();
 
             Guild* guild = sGuildMgr.GetGuildById(bot->GetGuildId());
             if (sPlayerbotAIConfig.inviteChat && (sRandomPlayerbotMgr.IsFreeBot(bot) || !ai->HasActivePlayerMaster()))
@@ -523,7 +530,7 @@ namespace ai
             //When inviting the 5th member of the group convert to raid for future invites.
             if (group && ai->GetGrouperType() > GrouperType::LEADER_5 && !group->IsRaidGroup() && bot->GetGroup()->GetMembersCount() > 3)
             {
-                ConvertToRaid(bot, 4);
+                ConvertToRaid();
             }
 
             if (sPlayerbotAIConfig.inviteChat && (sRandomPlayerbotMgr.IsFreeBot(bot) || !ai->HasActivePlayerMaster()))

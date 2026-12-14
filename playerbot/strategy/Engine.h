@@ -118,6 +118,7 @@ namespace ai
     private:
         void LogAction(const char* format, ...);
         void LogValues();
+        void TrackLoop(Action* action);
 
     protected:
 	    Queue queue;
@@ -132,6 +133,16 @@ namespace ai
         std::map<std::string, Strategy*> strategies;
         float lastRelevance;
         std::string lastAction;
+        std::string lastLoopAction;
+        time_t lastLoopStart = 0;
+        uint32 lastLoopMap = 0;
+        float lastLoopX = 0.0f;
+        float lastLoopY = 0.0f;
+        uint32 lastLoopHealth = 0;
+        ObjectGuid lastLoopTarget;
+        uint32 lastLoopTargetHealth = 0;
+        ObjectGuid loopStartTarget;
+        uint32 loopStartTargetHealth = 0;
         ActionExecutionListeners actionExecutionListeners;
         BotState state;
         Action* lastExecutedAction;
