@@ -1,5 +1,6 @@
 #include "TestContext.h"
 #include "playerbot/PlayerbotMgr.h"
+#include "playerbot/RandomPlayerbotMgr.h"
 
 using namespace ai;
 
@@ -15,6 +16,9 @@ void TestContext::Reset()
     deferredCleanups.clear();
     cleanupPc = 0;
     cleanupPrepared = false;
+    combatSeen = false;
+    tankTargetLoose = false;
+    tankTargetLogged = false;
     whoResponded = false;
     result = TestResult::PENDING;
     resultMessage.clear();
@@ -23,6 +27,7 @@ void TestContext::Reset()
     destinationPosition = GuidPosition();
     partyXpStart = 0;
     partyXpCaptured = false;
+    travelCopyTitle.clear();
     observedDeadMobs.clear();
     resurrectMapId = 0;
     resurrectX = resurrectY = resurrectZ = 0.0f;
@@ -33,13 +38,29 @@ void TestContext::Reset()
     {
         if (guid && guid.IsPlayer())
         {
-            sRandomPlayerbotMgr.DeleteBot(guid, true);
+            sRandomPlayerbotMgr.DeleteBotDeferred(guid, true);
         }
     }
     spawnedBots.clear();
+
+    if (spawnRequest)
+        spawnRequest->cancelled.store(true, std::memory_order_release);
+
+    spawnRequest.reset();
     deliveredGroupMembers.clear();
     groupOnMapExpected = 0;
     wasTransportPassenger = false;
+    lootStackSeen = false;
+    actionSpamArmed = false;
+    targetHeldSeen = false;
+    transportRideMs.clear();
+    transportRideCredited = 0;
+    transportRideOnLastTick = false;
+    transportRideLastPos = WorldPosition();
+    transportRideLastAtStop = false;
+    transportLeaveTick = 0;
+    transportLeaveAtStop = false;
+    transportLeftAway = false;
 }
 
 void TestContext::RecordDeliveredGroupMember(ObjectGuid guid)

@@ -3,8 +3,12 @@
 #include "GenericTriggers.h"
 #include "playerbot/LootObjectStack.h"
 #include "playerbot/PlayerbotAIConfig.h"
+#include "playerbot/ServerFacade.h"
+#include "playerbot/strategy/generic/CombatStrategy.h"
+#include "playerbot/strategy/generic/PullStrategy.h"
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/strategy/values/AoeValues.h"
+#include "Tools/Formulas.h"
 
 #include <regex>
 
@@ -105,7 +109,8 @@ bool OutNumberedTrigger::IsActive()
     int32 botLevel = bot->GetLevel();
     float healthMod = bot->GetHealthPercent() / 100.0f;
     uint32 friendPower = 100 + 100 * healthMod, foePower = 0;
-    for (auto &attacker : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid>>("possible attack targets")->Get())
+    uint32 grayCount = 0;
+    for (auto &attacker : ai->GetAiObjectContext()->GetValue<std::list<ObjectGuid> >("attackers")->Get())
     {
         Creature* creature = ai->GetCreature(attacker);
         if (!creature)
@@ -116,11 +121,20 @@ bool OutNumberedTrigger::IsActive()
 
         int32 dLevel = creature->GetLevel() - botLevel;
 
+        if (int32(creature->GetLevel()) <= int32(MaNGOS::XP::GetGrayLevel(botLevel)))
+        {
+            grayCount++;
+            continue;
+        }
+
         healthMod = creature->GetHealthPercent() / 100.0f;
 
-        if(dLevel > -10)
-            foePower += std::max(100 + 10 * dLevel, dLevel * 200) * healthMod;
+        uint32 weight = dLevel > 3 ? 100 + (dLevel - 3) * 100 : 100;
+        foePower += weight * healthMod;
     }
+
+    if (grayCount > 10)
+        foePower += 50 * grayCount;
 
     if (!foePower)
         return false;
@@ -140,7 +154,7 @@ bool OutNumberedTrigger::IsActive()
             friendPower += std::max(200 + 20 * dLevel, dLevel * 200)* healthMod;
     }
 
-    return friendPower < foePower;
+    return foePower > 2 * friendPower;
 }
 
 bool BuffTrigger::IsActive()
@@ -196,7 +210,18 @@ bool InvalidTargetTrigger::IsActive()
 
 bool NoTargetTrigger::IsActive()
 {
-	return !ai->GetUnit(AI_VALUE(ObjectGuid, "current target")) || AI_VALUE2(bool, "invalid target", "current target");
+	if (!ai->GetUnit(AI_VALUE(ObjectGuid, "current target")) || AI_VALUE2(bool, "invalid target", "current target"))
+		return true;
+
+	if (!sServerFacade.IsInCombat(bot) && bot->IsAlive() &&
+		(bot->IsStopped() || AI_VALUE2(uint32, "time since last change", "current position") > 60) &&
+		!WaitForAttackStrategy::ShouldWait(ai) &&
+		!(PullStrategy::Get(ai) && PullStrategy::Get(ai)->HasPullStarted() &&
+			time(0) - PullStrategy::Get(ai)->GetPullStartTime() < PullStrategy::GetMaxPullTime()) &&
+		!bot->GetLootGuid() && !AI_VALUE(bool, "has available loot"))
+		return true;
+
+	return false;
 }
 
 bool MyAttackerCountTrigger::IsActive()
@@ -793,7 +818,7 @@ bool CorpseNearTrigger::IsActive()
 
 bool IsFallingTrigger::IsActive()
 {
-#ifndef MANGOSBOT_TWO
+#ifdef MANGOSBOT_ZERO
     return bot->HasMovementFlag(MOVEFLAG_JUMPING);
 #else
     return bot->HasMovementFlag(MOVEFLAG_FALLING);

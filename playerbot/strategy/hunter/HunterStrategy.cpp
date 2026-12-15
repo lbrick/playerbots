@@ -50,12 +50,19 @@ HunterStrategy::HunterStrategy(PlayerbotAI* ai) : ClassStrategy(ai)
 
 NextAction** HunterStrategy::GetDefaultCombatActions()
 {
-    return NextAction::array(0, new NextAction("auto shot", ACTION_IDLE), NULL);
+    return NextAction::array(0,
+        new NextAction("auto shot", ACTION_IDLE + 1),
+        new NextAction("arcane shot", ACTION_IDLE),
+        nullptr);
 }
 
 void HunterStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 {
     ClassStrategy::InitCombatTriggers(triggers);
+
+    triggers.push_back(new TriggerNode(
+        "no ammo",
+        NextAction::array(0, new NextAction("equip ammo", ACTION_HIGH), NULL)));
 
     triggers.push_back(new TriggerNode(
         "switch to ranged",
@@ -730,6 +737,10 @@ void HunterBuffStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode(
         "target of attacker close",
         NextAction::array(0, new NextAction("deterrence", ACTION_EMERGENCY + 1), NULL)));
+
+    triggers.push_back(new TriggerNode(
+        "feign death",
+        NextAction::array(0, new NextAction("remove feign death", ACTION_HIGH), NULL)));    
 }
 
 void HunterBuffStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1196,6 +1207,10 @@ void HunterBuffStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode(
         "target of attacker close",
         NextAction::array(0, new NextAction("deterrence", ACTION_HIGH + 7), NULL)));
+
+    triggers.push_back(new TriggerNode(
+        "feign death",
+        NextAction::array(0, new NextAction("remove feign death", ACTION_HIGH), NULL)));
 }
 
 void HunterBuffStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
@@ -1487,6 +1502,10 @@ void HunterPetStrategy::InitCombatTriggers(std::list<TriggerNode*>& triggers)
 
 void HunterPetStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& triggers)
 {
+    triggers.push_back(new TriggerNode(
+        "new pet",
+        NextAction::array(0, new NextAction("pet autocast", ACTION_NORMAL + 3), NULL)));
+
     triggers.push_back(new TriggerNode(
         "no pet",
         NextAction::array(0, new NextAction("call pet", ACTION_NORMAL + 2), NULL)));

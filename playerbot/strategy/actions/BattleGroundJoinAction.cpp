@@ -8,7 +8,7 @@
 //#include "playerbot/strategy/ItemVisitors.h"
 #include "playerbot/RandomPlayerbotMgr.h"
 //#include "../../../../game/LFGMgr.h"
-//#include "playerbot/strategy/values/PositionValue.h"
+//#include "strategy/values/PositionValue.h"
 //#include "playerbot/ServerFacade.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
@@ -41,6 +41,11 @@ using namespace ai;
 
 bool BGJoinAction::Execute(Event& event)
 {
+    // A rated arena group is built from team members who can be on other maps,
+    // and the groups are shared with them: the world thread joins
+    if (ai->RunActionInWorldThread(getName(), event))
+        return true;
+
     uint32 queueType = AI_VALUE(uint32, "bg type");
     if (!queueType) // force join to fill bg
     {
@@ -86,20 +91,10 @@ bool BGJoinAction::Execute(Event& event)
             if (i != ratedList.end())
                 isRated = true;
 
-            if (isRated)
+            if (isRated && !gatherArenaTeam(type))
             {
-                // Gathering the team creates the group and moves members out of other groups, and
-                // members can be on other maps, so it and the queue join run on the world thread
-                // (lbrick/cmangos-dev#103).
-                std::string actionName = getName();
-                PlayerbotAI::RunOnWorldThread(bot->GetObjectGuid(), [actionName, type, queueTypeId](Player* p)
-                {
-                    PlayerbotAI* botAi = p->GetPlayerbotAI();
-                    BGJoinAction* action = botAi ? dynamic_cast<BGJoinAction*>(botAi->GetAiObjectContext()->GetAction(actionName)) : nullptr;
-                    if (action)
-                        action->JoinRatedArena(type, queueTypeId);
-                });
-                return true;
+                sLog.outDetail("Team %dv%d, captain #%d <%s>: error making arena group!", uint32(type), uint32(type), bot->GetGUIDLow(), bot->GetName());
+                return false;
             }
 
             ai->GetAiObjectContext()->GetValue<uint32>("arena type")->Set(isRated);
@@ -151,20 +146,6 @@ bool BGJoinAction::Execute(Event& event)
 }
 
 #ifndef MANGOSBOT_ZERO
-bool BGJoinAction::JoinRatedArena(ArenaType type, uint32 queueTypeId)
-{
-    if (!gatherArenaTeam(type))
-    {
-        sLog.outDetail("Team %dv%d, captain #%d <%s>: error making arena group!", uint32(type), uint32(type), bot->GetGUIDLow(), bot->GetName());
-        return false;
-    }
-
-    ai->GetAiObjectContext()->GetValue<uint32>("arena type")->Set(true);
-    ai->GetAiObjectContext()->GetValue<uint32>("bg type")->Set(queueTypeId);
-    sPlayerbotAIConfig.logEvent(ai, "BGJoinAction", "", std::to_string(queueTypeId));
-    return JoinQueue(queueTypeId);
-}
-
 bool BGJoinAction::gatherArenaTeam(ArenaType type)
 {
     ArenaTeam* arenateam = nullptr;
@@ -240,15 +221,14 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
             if (member->GetObjectGuid() == bot->GetObjectGuid())
                 continue;
 
-            if (member->IsInCombat())
-                member->CombatStop(true);
-
             if (member->GetGroup() && member->GetGroup() != leaderGroup)
                 member->GetGroup()->RemoveMember(member->GetObjectGuid(), 0);
 
             // No gather teleport: the arena queue only needs group/team membership (no distance
             // check), and the battleground system ports everyone in on the world thread when the
-            // match starts. Members can queue from wherever they are.
+            // match starts. Members can queue from wherever they are. The member is also not
+            // reset or taken out of combat here (it can be on another map, updated by another
+            // thread): the port into the arena stops combat and resets the bot AI.
         }
 
         if (member)
@@ -315,8 +295,6 @@ bool BGJoinAction::gatherArenaTeam(ArenaType type)
 
         if (!leaderGroup->AddMember(ObjectGuid(HIGHGUID_PLAYER, *i), member->GetName()))
             continue;
-
-        member->GetPlayerbotAI()->Reset(true);
 
         sLog.outDetail("Bot #%d <%s>: Member of <%s>", member->GetGUIDLow(), member->GetName(), arenateam->GetName().c_str());
     }
