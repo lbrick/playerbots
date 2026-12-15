@@ -86,13 +86,13 @@ void Engine::Reset()
     std::list<Multiplier*> multipliersToFree;
     triggers.swap(triggersToFree);
     multipliers.swap(multipliersToFree);
+    // polledTriggers points into the nodes freed below
+    polledTriggers.clear();
 
     for (TriggerNode* trigger : triggersToFree)
     {
         delete trigger;
     }
-    triggers.clear();
-    polledTriggers.clear();
 
     for (Multiplier* multiplier : multipliersToFree)
     {
